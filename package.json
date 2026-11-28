@@ -15,5 +15,8 @@
   },
   "dependencies": {
     "@libsql/client": "^0.15.15"
+  },
+  "devDependencies": {
+    "path-to-regexp": "^6.3.0"
   }
 }

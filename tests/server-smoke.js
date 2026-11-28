@@ -261,6 +261,12 @@ function buildTests() {
   check('[빌드] 서버 코드·데이터는 공개 폴더에 없음', leaked.length === 0, leaked.join(', '));
   const vj = JSON.parse(fs.readFileSync(path.join(root, 'vercel.json'), 'utf8'));
   const dest = (src) => (vj.rewrites.find((r) => r.source === src) || {}).destination;
+  // Vercel 은 source 를 path-to-regexp 6.x 문법으로 검사한다 (예: 그룹 안의 그룹은 배포 오류)
+  const { pathToRegexp } = require('path-to-regexp');
+  const badSrc = [].concat(vj.rewrites || [], vj.headers || [], vj.redirects || []).map((r) => r.source).filter((s) => {
+    try { pathToRegexp(s); return false; } catch (e) { return true; }
+  });
+  check('[빌드] vercel.json 의 모든 source 패턴이 Vercel 문법에 맞음', badSrc.length === 0, badSrc.join(', '));
   check('[빌드] vercel.json rewrite: /p/:id·/admin·/api/*', dest('/p/:id') === '/index.html' && dest('/admin') === '/admin.html' && dest('/api/:path*') === '/api/index?__path=:path*' && vj.outputDirectory === 'public');
   fs.rmSync(out, { recursive: true, force: true });
 }
