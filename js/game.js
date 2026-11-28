@@ -400,22 +400,68 @@
     newMenu.classList.remove('pop'); void newMenu.offsetWidth; newMenu.classList.add('pop');
     newMenu.querySelectorAll('[data-mode]').forEach(function (b) { b.classList.toggle('current', b.dataset.mode === mode); });
     // 풀던 게임이 진행 중이면 덮어쓴다는 안내
-    const started = S && !S.won && (S.solved.size > 0 || S.values.some(function (row) { return row.some(function (v) { return v; }); }));
-    $('#newMenuWarn').classList.toggle('hidden', !started);
+    $('#newMenuWarn').classList.toggle('hidden', !puzzleStarted());
   });
-  newMenu.querySelectorAll('[data-mode]').forEach(function (b) {
-    b.addEventListener('click', function () {
-      closeNewMenu();
-      document.querySelectorAll('.mode').forEach(function (x) {
-        const on = x.dataset.mode === b.dataset.mode;
-        x.classList.toggle('selected', on); x.setAttribute('aria-checked', on ? 'true' : 'false');
-      });
-      newGame(b.dataset.mode);
+  function puzzleStarted() {
+    return !!(S && !S.won && (S.solved.size > 0 || S.values.some(function (row) { return row.some(function (v) { return v; }); })));
+  }
+  function startNewPuzzle(m) {
+    document.querySelectorAll('.mode').forEach(function (x) {
+      const on = x.dataset.mode === m;
+      x.classList.toggle('selected', on); x.setAttribute('aria-checked', on ? 'true' : 'false');
     });
+    newGame(m);
+  }
+  newMenu.querySelectorAll('[data-mode]').forEach(function (b) {
+    b.addEventListener('click', function () { closeNewMenu(); startNewPuzzle(b.dataset.mode); });
   });
   function closeNewMenu() { newMenu.classList.add('hidden'); }
   document.addEventListener('click', function (e) { if (!newMenu.contains(e.target)) closeNewMenu(); });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeNewMenu(); });
+
+  /* ---- 게임 메뉴 (휴대폰: 상단 바에는 시간·진척도만, 나머지는 햄버거 메뉴) ---- */
+  const gameMenu = $('#gameMenu'), menuBtn = $('#menuBtn');
+  function openGameMenu() {
+    closeUserMenu(); closeNewMenu();
+    $('#gmPid').textContent = el.pid.textContent;
+    const gb = $('#gmBadge');
+    gb.className = el.badge.className + ' sm'; gb.textContent = el.badge.textContent;
+    gameMenu.querySelector('[data-gm="result"]').classList.toggle('hidden', $('#resultBtn').classList.contains('hidden'));
+    gameMenu.querySelectorAll('[data-gm-mode]').forEach(function (b) { b.classList.toggle('current', b.dataset.gmMode === mode); });
+    gameMenu.querySelectorAll('[data-gm="rename"],[data-gm="records"],[data-gm="stats"]').forEach(function (b) { b.disabled = !online || !ME; });
+    $('#gmWarn').classList.toggle('hidden', !puzzleStarted());
+    const r = menuBtn.getBoundingClientRect();
+    gameMenu.classList.remove('hidden');
+    gameMenu.style.top = (r.bottom + window.scrollY + 8) + 'px';
+    gameMenu.style.left = Math.max(8, window.innerWidth - gameMenu.offsetWidth - 8) + 'px';
+    gameMenu.classList.remove('pop'); void gameMenu.offsetWidth; gameMenu.classList.add('pop');
+    menuBtn.classList.add('open'); menuBtn.setAttribute('aria-expanded', 'true'); menuBtn.setAttribute('aria-label', '메뉴 닫기');
+  }
+  function closeGameMenu() {
+    if (gameMenu.classList.contains('hidden')) return;
+    gameMenu.classList.add('hidden');
+    menuBtn.classList.remove('open'); menuBtn.setAttribute('aria-expanded', 'false'); menuBtn.setAttribute('aria-label', '메뉴 열기');
+  }
+  menuBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    if (gameMenu.classList.contains('hidden')) openGameMenu(); else closeGameMenu();
+  });
+  gameMenu.addEventListener('click', function (e) {
+    const mb = e.target.closest('[data-gm-mode]');
+    if (mb) { closeGameMenu(); startNewPuzzle(mb.dataset.gmMode); return; }
+    const b = e.target.closest('[data-gm]');
+    if (!b || b.disabled) return;
+    const act = b.dataset.gm;
+    if (act === 'rename') { editName(gameMenu.querySelector('.gm-user')); return; } // 메뉴 안에서 바로 이름 수정
+    closeGameMenu();
+    if (act === 'result') el.win.classList.add('show');
+    else if (act === 'records') openMyRecords();
+    else if (act === 'stats') openStats('modes');
+    else if (act === 'home') goHome();
+  });
+  document.addEventListener('click', function (e) { if (!gameMenu.contains(e.target) && e.target !== menuBtn) closeGameMenu(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeGameMenu(); });
+  window.addEventListener('resize', function () { if (window.innerWidth > 640) closeGameMenu(); });
   $('#homeBtn').addEventListener('click', goHome);
   $('#againBtn').addEventListener('click', function () { hideWin(); newGame(mode); });
   $('#changeBtn').addEventListener('click', function () { hideWin(); goHome(); });

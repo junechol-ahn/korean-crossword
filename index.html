@@ -67,7 +67,7 @@
       <div class="brand">낱말 크로스워드</div>
       <div class="stats">
         <span id="modeBadge" class="badge">일반</span>
-        <span class="stat"><span class="stat-label">문제</span> <b id="puzzleId">-</b></span>
+        <span class="stat stat-pid"><span class="stat-label">문제</span> <b id="puzzleId">-</b></span>
         <span class="stat"><span class="stat-label">시간</span> <b id="timer">00:00</b></span>
         <span class="stat"><span class="stat-label">맞힌 낱말</span> <b id="score">0 / 30</b></span>
       </div>
@@ -77,6 +77,10 @@
         <button id="newBtn" class="btn ghost" aria-haspopup="menu">새 퍼즐 <span class="caret">▾</span></button>
         <button id="homeBtn" class="btn ghost">처음으로</button>
       </div>
+      <!-- 휴대폰: 시간·진척도만 보이고 나머지는 이 메뉴로 -->
+      <button id="menuBtn" class="menu-btn" type="button" aria-label="메뉴 열기" aria-haspopup="menu" aria-expanded="false" aria-controls="gameMenu">
+        <span></span><span></span><span></span>
+      </button>
     </header>
     <div class="progress"><div id="progressBar"></div></div>
 
@@ -161,6 +165,28 @@
     <button data-mode="normal" role="menuitem"><span class="nm-icon">🌿</span><span><b>일반</b><small>보통 난이도</small></span></button>
     <button data-mode="hard" role="menuitem"><span class="nm-icon">🌳</span><span><b>하드</b><small>5개 단어에 힌트 없음</small></span></button>
     <p id="newMenuWarn" class="menu-warn hidden">⚠️ 지금 풀던 퍼즐은 이어하기 목록에서 새 퍼즐로 바뀝니다. (문제 링크로는 다시 풀 수 있어요)</p>
+  </div>
+
+  <!-- 게임 메뉴 (휴대폰 화면의 햄버거 메뉴) -->
+  <div id="gameMenu" class="user-menu game-menu hidden" role="menu" aria-label="게임 메뉴">
+    <div class="gm-info">
+      <span class="gm-user">👤 <span class="user-name">…</span></span>
+      <span class="gm-puzzle"><span id="gmBadge" class="badge sm">일반</span> 문제 <b id="gmPid">-</b></span>
+    </div>
+    <button data-gm="result" class="hidden" role="menuitem">🏆 완성 결과 보기</button>
+    <div class="gm-label">새 퍼즐</div>
+    <div class="gm-modes">
+      <button data-gm-mode="easy" role="menuitem">🌱 이지</button>
+      <button data-gm-mode="normal" role="menuitem">🌿 일반</button>
+      <button data-gm-mode="hard" role="menuitem">🌳 하드</button>
+    </div>
+    <p id="gmWarn" class="menu-warn hidden">⚠️ 지금 풀던 퍼즐은 이어하기 목록에서 새 퍼즐로 바뀝니다.</p>
+    <div class="gm-sep"></div>
+    <button data-gm="rename" role="menuitem">✏️ 이름 바꾸기</button>
+    <button data-gm="records" role="menuitem">📜 내 기록 보기</button>
+    <button data-gm="stats" role="menuitem">📊 통계</button>
+    <div class="gm-sep"></div>
+    <button data-gm="home" role="menuitem">🏠 처음으로</button>
   </div>
 
   <!-- 내 기록 / 통계 -->
