@@ -6,9 +6,14 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "build": "node scripts/build-static.js",
+    "import:turso": "node scripts/import-to-turso.js",
     "test": "node tests/server-smoke.js && node tests/verify-node.js 100"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": "22.x"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.15.15"
   }
 }

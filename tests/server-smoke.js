@@ -2,6 +2,7 @@
 const path = require('path');
 const os = require('os');
 const fs = require('fs');
+delete process.env.TURSO_DATABASE_URL; delete process.env.TURSO_AUTH_TOKEN;   // 테스트는 항상 임시 로컬 파일 DB
 process.env.CROSSWORD_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-test-'));
 process.env.TRUST_PROXY = '1';   // 테스트에서는 X-Forwarded-For 로 여러 접속 IP를 흉내 낸다
 const ADMIN = 'test-admin-token-0123456789';
@@ -49,7 +50,7 @@ server.listen(0, async () => {
     check('https 접속에는 Secure 쿠키', /Secure/.test(https.setCookie));
     check('위조된 쿠키는 무시하고 새 사용자', (await j('GET', '/api/me', null, { Cookie: 'cw_uid=forged-token-123' }, 'none')).body.user.id !== me.body.user.id);
     // 쿠키 도입 전(IP만으로 만들어진) 사용자 이어받기
-    store.createUser({ id: 'legacy-1', ip: '10.9.9.9', name: '옛날사람', createdAt: 1 });
+    await store.createUser({ id: 'legacy-1', ip: '10.9.9.9', name: '옛날사람', createdAt: 1 });
     process.env.TRUST_PROXY = '';
     const spoof = await j('GET', '/api/me', null, { 'X-Forwarded-For': '10.9.9.9' }, 'none');
     check('TRUST_PROXY 가 없으면 X-Forwarded-For 위조를 무시', spoof.body.user.name !== '옛날사람');
@@ -139,13 +140,13 @@ server.listen(0, async () => {
 
     /* ---------- 관리자 ---------- */
     const adm = (m, u, ip, tok) => j(m, u, null, { 'X-Forwarded-For': ip || '10.8.0.1', Authorization: 'Bearer ' + (tok === undefined ? ADMIN : tok) }, 'none');
-    const usersBefore = store.counts().users;
+    const usersBefore = (await store.counts()).users;
     const page2 = await fetch(base + '/admin');
     check('[관리자] /admin 페이지 제공', page2.status === 200 && (await page2.text()).includes('관리자 로그인'));
     check('[관리자] 토큰 없으면 401', (await j('GET', '/api/admin/records', null, { 'X-Forwarded-For': '10.8.0.2' }, 'none')).status === 401);
     check('[관리자] 틀린 토큰은 401', (await adm('GET', '/api/admin/session', '10.8.0.2', 'wrong-token-wrong-token')).status === 401);
     const sess = await adm('GET', '/api/admin/session');
-    check('[관리자] 올바른 토큰으로 인증 + 쿠키·사용자를 만들지 않음', sess.status === 200 && !sess.setCookie && store.counts().users === usersBefore);
+    check('[관리자] 올바른 토큰으로 인증 + 쿠키·사용자를 만들지 않음', sess.status === 200 && !sess.setCookie && (await store.counts()).users === usersBefore);
     const all = (await adm('GET', '/api/admin/records')).body;
     check('[관리자] 전체 기록 조회 (최근순, 기록 ID·사용자 포함)', all.total === 7 && all.records[0].id > all.records[1].id && all.records.every((r) => r.id && r.userId && r.userName),
       `${all.total}건`);
@@ -190,63 +191,76 @@ server.listen(0, async () => {
     console.error(e); process.exitCode = 1;
   }
   server.close();
+  await vercelTests();
+  buildTests();
+  store.close();
 });
 
-// 배포 이미지: 서버가 내주는 최상위 HTML 페이지가 모두 Dockerfile 에서 복사되는지
-{
+// Vercel 함수(api/index.js): rewrite 가 넘겨주는 ?__path= 경로, 미리 읽힌 req.body, 설정 누락 처리
+async function vercelTests() {
+  const http = require('http');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-vercel-'));
+  const saved = { url: process.env.TURSO_DATABASE_URL, proxy: process.env.TRUST_PROXY };
+  delete process.env.TURSO_DATABASE_URL;
+  const handler = require('../api/index.js');
+  // Vercel 처럼 JSON 본문을 미리 읽어 req.body 에 넣어 준 뒤 함수를 부른다
+  const fake = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const s = Buffer.concat(chunks).toString('utf8');
+      if (s) req.body = JSON.parse(s);
+      handler(req, res);
+    });
+  });
+  await new Promise((r) => fake.listen(0, r));
+  const base = 'http://127.0.0.1:' + fake.address().port;
+  try {
+    const noDb = await fetch(base + '/api/index?__path=me');
+    check('[Vercel] TURSO_DATABASE_URL 이 없으면 설정 오류(500) 안내', noDb.status === 500 && /TURSO_DATABASE_URL/.test((await noDb.json()).error));
+
+    process.env.TURSO_DATABASE_URL = 'file:' + path.join(dir, 'crossword.db').split(path.sep).join('/');
+    process.env.TRUST_PROXY = 'vercel';
+    const h = { 'Content-Type': 'application/json', 'X-Real-IP': '203.0.113.5', 'X-Forwarded-Proto': 'https' };
+    const me = await fetch(base + '/api/index?__path=me', { headers: h });
+    const cookie = (me.headers.get('set-cookie') || '').split(';')[0];
+    const meBody = await me.json();
+    check('[Vercel] rewrite 경로(?__path=me)로 /api/me 처리 + Secure 쿠키', me.status === 200 && /^사용자 #/.test(meBody.user.name) && /Secure/.test(me.headers.get('set-cookie')));
+    const hc = Object.assign({ Cookie: cookie }, h);
+    const ren = await fetch(base + '/api/index?__path=me', { method: 'PUT', headers: hc, body: JSON.stringify({ name: '버셀' }) });
+    check('[Vercel] 미리 읽힌 req.body 로 이름 변경', (await ren.json()).user.name === '버셀');
+    const pz = (await (await fetch(base + '/api/index?__path=puzzles', { method: 'POST', headers: hc, body: JSON.stringify({ mode: 'hard' }) })).json()).puzzle;
+    check('[Vercel] 문제 생성', pz && pz.mode === 'hard' && pz.words.length >= 28);
+    const got = await fetch(base + '/api/index?__path=puzzles/' + pz.id, { headers: hc });
+    check('[Vercel] 여러 단계 경로(?__path=puzzles/<ID>) 처리', got.status === 200 && (await got.json()).puzzle.id === pz.id);
+    const st = await fetch(base + '/api/index?__path=stats/puzzles&q=' + pz.id.slice(0, 3), { headers: hc });
+    check('[Vercel] 다른 쿼리 매개변수는 그대로 전달', st.status === 200);
+    check('[Vercel] 같은 사용자 유지(쿠키) + X-Real-IP 기록', (await (await fetch(base + '/api/index?__path=me', { headers: hc })).json()).user.name === '버셀');
+    const bad = await fetch(base + '/api/index?__path=nope', { headers: hc });
+    check('[Vercel] 없는 API 는 404', bad.status === 404);
+    check('[Vercel] /api/healthz', (await fetch(base + '/api/index?__path=healthz')).status === 200);
+  } catch (e) {
+    console.error(e); process.exitCode = 1;
+  } finally {
+    fake.close();
+    if (saved.url === undefined) delete process.env.TURSO_DATABASE_URL; else process.env.TURSO_DATABASE_URL = saved.url;
+    process.env.TRUST_PROXY = saved.proxy;
+  }
+}
+
+// Vercel 빌드(scripts/build-static.js): 브라우저 파일만 public/ 에 모으고 서버 코드는 내보내지 않음
+function buildTests() {
   const root = path.join(__dirname, '..');
-  const docker = fs.readFileSync(path.join(root, 'Dockerfile'), 'utf8');
-  const copied = docker.split('\n').filter((l) => /^COPY\s/.test(l)).flatMap((l) => l.trim().split(/\s+/).slice(1, -1));
+  require('child_process').execFileSync(process.execPath, [path.join(root, 'scripts', 'build-static.js')], { stdio: 'ignore' });
+  const out = path.join(root, 'public');
   const pages = fs.readdirSync(root).filter((f) => f.endsWith('.html'));
-  const missing = pages.filter((f) => copied.indexOf(f) < 0);
-  check('Dockerfile 이 모든 HTML 페이지를 이미지에 복사', pages.length >= 2 && missing.length === 0, missing.length ? '빠짐: ' + missing.join(', ') : pages.join(', '));
-}
-
-// db.json → SQLite 이전 테스트
-{
-  const Store = require('../db.js');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-mig-'));
-  fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({
-    users: { '1.2.3.4': { id: 'u1', ip: '1.2.3.4', name: '옛사용자', createdAt: 1, progress: { puzzleId: 'OLD001', savedAt: 2, solved: 3, elapsedMs: 4000, state: { v: 1, hammers: 1 } } } },
-    puzzles: { OLD001: { id: 'OLD001', mode: 'hard', seed: 7, createdAt: 1, createdBy: 'u1', rows: 1, cols: 3, grid: [['가', '나', '다']], reveals: [], bonus: null, words: [{ num: 1, word: '가나다', dir: 'across', r: 0, c: 0, len: 3 }] } },
-    records: [{ userId: 'u1', name: '옛사용자', puzzleId: 'OLD001', mode: 'hard', timeMs: 9999, hammersUsed: 2, at: 5 }]
-  }));
-  const s = Store.open(dir);
-  const c = s.counts();
-  check('이전 db.json 데이터를 SQLite로 옮김', c.users === 1 && c.puzzles === 1 && c.progress === 1 && c.records === 1, JSON.stringify(c));
-  check('옮긴 진행 상태·기록 내용이 같음', s.getProgress('u1').state.hammers === 1 && s.userRecords('u1')[0].timeMs === 9999 && s.getPuzzle('OLD001').grid[0][2] === '다');
-  check('원본은 db.json.migrated 로 보관', fs.existsSync(path.join(dir, 'db.json.migrated')) && !fs.existsSync(path.join(dir, 'db.json')));
-  s.close();
-  const s2 = Store.open(dir);
-  check('다시 열어도 데이터 유지(중복 이전 없음)', JSON.stringify(s2.counts()) === JSON.stringify(c));
-  s2.close();
-}
-
-// 스키마 v1(ip UNIQUE) → v2(token) 이전 테스트: 기록·진행 상태가 지워지지 않아야 함
-{
-  const { DatabaseSync } = require('node:sqlite');
-  const Store = require('../db.js');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-v1-'));
-  const old = new DatabaseSync(path.join(dir, 'crossword.db'));
-  old.exec(`PRAGMA foreign_keys = ON;
-    CREATE TABLE users (id TEXT PRIMARY KEY, ip TEXT NOT NULL UNIQUE, name TEXT NOT NULL, created_at INTEGER NOT NULL);
-    CREATE TABLE puzzles (id TEXT PRIMARY KEY, mode TEXT NOT NULL, seed INTEGER, created_at INTEGER NOT NULL, created_by TEXT REFERENCES users(id) ON DELETE SET NULL, data TEXT NOT NULL);
-    CREATE TABLE progress (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, puzzle_id TEXT NOT NULL REFERENCES puzzles(id) ON DELETE CASCADE, saved_at INTEGER NOT NULL, solved INTEGER NOT NULL DEFAULT 0, elapsed_ms INTEGER NOT NULL DEFAULT 0, state TEXT);
-    CREATE TABLE records (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, puzzle_id TEXT NOT NULL REFERENCES puzzles(id) ON DELETE CASCADE, mode TEXT NOT NULL, time_ms INTEGER NOT NULL, hammers_used INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL);
-    INSERT INTO users VALUES ('u1', '127.0.0.1', '사용자 #2162', 1);
-    INSERT INTO puzzles VALUES ('P1', 'easy', 1, 1, 'u1', '{"rows":1,"cols":3,"grid":[["가","나","다"]],"reveals":[],"bonus":null,"words":[]}');
-    INSERT INTO progress VALUES ('u1', 'P1', 2, 1, 3000, '{"v":1}');
-    INSERT INTO records (user_id, name, puzzle_id, mode, time_ms, hammers_used, at) VALUES ('u1', '사용자 #2162', 'P1', 'easy', 5000, 0, 3);
-    PRAGMA user_version = 1;`);
-  old.close();
-  const s2 = Store.open(dir);
-  const c = s2.counts();
-  const cols = s2.raw.prepare('PRAGMA table_info(users)').all().map((x) => x.name);
-  check('스키마 v1→v2 이전: 사용자·문제·진행·기록 모두 보존', c.users === 1 && c.puzzles === 1 && c.progress === 1 && c.records === 1, JSON.stringify(c));
-  let multiOk = true;
-  try { s2.createUser({ id: 'u2', ip: '127.0.0.1', token: 't2', name: 'x', createdAt: 1 }); } catch (e) { multiOk = false; }
-  check('스키마 v2: token 열 추가 + 같은 IP에 여러 사용자 허용', cols.indexOf('token') >= 0 && multiOk);
-  check('스키마 v2: 이전 사용자를 IP로 이어받을 수 있음', s2.getLegacyUserByIp('127.0.0.1').id === 'u1');
-  check('스키마 버전 2', s2.raw.prepare('PRAGMA user_version').get().user_version === 2);
-  s2.close();
+  const missing = pages.filter((f) => !fs.existsSync(path.join(out, f)));
+  check('[빌드] 모든 HTML 페이지가 public/ 에 들어감', pages.length >= 2 && missing.length === 0, missing.length ? '빠짐: ' + missing.join(', ') : pages.join(', '));
+  check('[빌드] 게임에 필요한 js·css 포함', ['js/game.js', 'js/words.js', 'js/generator.js', 'js/hangul.js', 'js/admin.js', 'css/style.css'].every((f) => fs.existsSync(path.join(out, f))));
+  const leaked = ['server.js', 'app.js', 'db.js', 'package.json', 'api', 'data', 'tests', 'scripts', '.claude'].filter((f) => fs.existsSync(path.join(out, f)));
+  check('[빌드] 서버 코드·데이터는 공개 폴더에 없음', leaked.length === 0, leaked.join(', '));
+  const vj = JSON.parse(fs.readFileSync(path.join(root, 'vercel.json'), 'utf8'));
+  const dest = (src) => (vj.rewrites.find((r) => r.source === src) || {}).destination;
+  check('[빌드] vercel.json rewrite: /p/:id·/admin·/api/*', dest('/p/:id') === '/index.html' && dest('/admin') === '/admin.html' && dest('/api/:path*') === '/api/index?__path=:path*' && vj.outputDirectory === 'public');
+  fs.rmSync(out, { recursive: true, force: true });
 }

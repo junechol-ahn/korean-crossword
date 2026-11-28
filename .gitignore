@@ -10,3 +10,7 @@ node_modules/
 *.log
 .DS_Store
 Thumbs.db
+
+# Vercel 빌드 결과 (scripts/build-static.js)
+public/
+.vercel/
